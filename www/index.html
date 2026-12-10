@@ -513,5 +513,94 @@
             document.getElementById(id).style.display = 'none';
         }
     </script>
+    <script>
+(function() {
+    // Настройка срока хранения архива (в днях)
+    const MAX_ARCHIVE_DAYS = 14;
+
+    // 1. Автоочистка старого архива из localStorage
+    function cleanOldArchive() {
+        const now = new Date();
+        now.setHours(0, 0, 0, 0);
+        const cutoffTime = now.getTime() - (MAX_ARCHIVE_DAYS * 24 * 60 * 60 * 1000);
+        
+        const keysToRemove = [];
+        for (let i = 0; i < localStorage.length; i++) {
+            const key = localStorage.key(i);
+            if (!key) continue;
+
+            // Ищем даты формата ГГГГ-ММ-ДД в ключах кэша
+            const isoMatch = key.match(/(\d{4})-(\d{2})-(\d{2})/);
+            if (isoMatch) {
+                const entryDate = new Date(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]));
+                if (entryDate.getTime() < cutoffTime) {
+                    keysToRemove.push(key);
+                }
+                continue;
+            }
+
+            // Ищем даты формата ДД.ММ.ГГГГ в ключах кэша
+            const ruMatch = key.match(/(\d{2})\.(\d{2})\.(\d{4})/);
+            if (ruMatch) {
+                const entryDate = new Date(Number(ruMatch[3]), Number(ruMatch[2]) - 1, Number(ruMatch[1]));
+                if (entryDate.getTime() < cutoffTime) {
+                    keysToRemove.push(key);
+                }
+            }
+        }
+
+        keysToRemove.forEach(k => localStorage.removeItem(k));
+        if (keysToRemove.length > 0) {
+            console.log('Очищено старых записей архива:', keysToRemove.length);
+        }
+    }
+
+    // 2. Добавление кнопки принудительного обновления кэша
+    function addRefreshCacheButton() {
+        // Находим кнопку «Файл» в верхней панели, чтобы поставить кнопку рядом
+        const topButtons = Array.from(document.querySelectorAll('button'));
+        const fileBtn = topButtons.find(btn => btn.textContent.trim() === 'Файл');
+        if (!fileBtn || document.getElementById('forceRefreshCacheBtn')) return;
+
+        const refreshBtn = document.createElement('button');
+        refreshBtn.id = 'forceRefreshCacheBtn';
+        refreshBtn.title = 'Обновить кэш с сервера МТИС';
+        refreshBtn.innerHTML = '↻';
+        
+        // Копируем стили соседней кнопки для единого дизайна
+        refreshBtn.className = fileBtn.className;
+        refreshBtn.style.marginLeft = '6px';
+        refreshBtn.style.paddingLeft = '10px';
+        refreshBtn.style.paddingRight = '10px';
+        refreshBtn.style.fontWeight = 'bold';
+
+        refreshBtn.addEventListener('click', () => {
+            const confirmClear = confirm('Очистить сохранённый кэш программы и загрузить свежие данные с сервера МТИС?');
+            if (!confirmClear) return;
+
+            // Удаляем только кэш телепрограммы, не затрагивая пользовательские настройки (например, Ред. №)
+            const keysToDelete = [];
+            for (let i = 0; i < localStorage.length; i++) {
+                const key = localStorage.key(i);
+                if (key && (/(\d{4}-\d{2}-\d{2})|(\d{2}\.\d{2}\.\d{4})/.test(key) || key.toLowerCase().includes('cache') || key.toLowerCase().includes('schedule'))) {
+                    keysToDelete.push(key);
+                }
+            }
+            keysToDelete.forEach(k => localStorage.removeItem(k));
+
+            // Перезагружаем страницу для скачивания свежей сетки вещания
+            location.reload();
+        });
+
+        fileBtn.parentNode.insertBefore(refreshBtn, fileBtn.nextSibling);
+    }
+
+    // Запуск при загрузке приложения
+    window.addEventListener('DOMContentLoaded', () => {
+        cleanOldArchive();
+        addRefreshCacheButton();
+    });
+})();
+</script>
 </body>
 </html>
