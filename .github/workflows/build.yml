@@ -36,11 +36,19 @@ jobs:
         run: |
           export PATH=$PATH:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools
           yes | sdkmanager --licenses || true
-          mkdir -p www
-          if [ -f index.html ]; then mv index.html www/index.html; fi
-          rm -f package.json
-          npm init -y
           npm install -g cordova
+          
+          # Создаём чистый проект Cordova с нужным ID и названием
+          cordova create build_dir by.mtis.tvguide "МТИС ТВ"
+          
+          # Копируем ваш index.html и иконку (если загружена)
+          cp index.html build_dir/www/index.html
+          if [ -f icon.png ]; then
+            cp icon.png build_dir/icon.png
+            sed -i 's|</widget>|    <icon src="icon.png" />\n</widget>|g' build_dir/config.xml
+          fi
+          
+          cd build_dir
           cordova platform add android@13.0.0
           sed -i 's/versioncompare:1.4.1/versioncompare:1.4.0/g' platforms/android/build.gradle platforms/android/CordovaLib/cordova.gradle || true
           cordova plugin add cordova-plugin-advanced-http
@@ -50,4 +58,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: mtis-tv-apk
-          path: platforms/android/app/build/outputs/apk/debug/app-debug.apk
+          path: build_dir/platforms/android/app/build/outputs/apk/debug/app-debug.apk
