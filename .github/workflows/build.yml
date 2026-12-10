@@ -41,10 +41,20 @@ jobs:
           # Создаём проект Cordova с названием МТИС
           cordova create build_dir by.mtis.tvguide "МТИС"
           
-          # Копируем index.html и иконку в проект
-          cp index.html build_dir/www/index.html
-          if [ -f icon.png ]; then
-            cp icon.png build_dir/icon.png
+          # Копируем index.html из корня или из папки www
+          if [ -f index.html ]; then
+            cp index.html build_dir/www/index.html
+          elif [ -f www/index.html ]; then
+            cp www/index.html build_dir/www/index.html
+          else
+            echo "Ошибка: index.html не найден!"
+            exit 1
+          fi
+
+          # Копируем иконку, где бы она ни лежала (в корне или в www)
+          ICON_PATH=$(find . -maxdepth 2 -iname "icon.png" | head -n 1)
+          if [ -n "$ICON_PATH" ]; then
+            cp "$ICON_PATH" build_dir/icon.png
             sed -i 's|</widget>|    <icon src="icon.png" />\n</widget>|g' build_dir/config.xml
           fi
           
