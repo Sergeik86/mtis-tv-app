@@ -141,7 +141,14 @@
 
         function initApp() {
             buildDatesBar();
-            loadProgramForDate(selectedDateStr);
+            loadProgramForDate(selectedDateStr, 0);
+        }
+
+        function formatDateKey(dateObj) {
+            const dd = String(dateObj.getDate()).padStart(2, '0');
+            const mm = String(dateObj.getMonth() + 1).padStart(2, '0');
+            const yyyy = dateObj.getFullYear();
+            return `${dd}.${mm}.${yyyy}`;
         }
 
         function buildDatesBar() {
@@ -154,8 +161,7 @@
                 d.setDate(d.getDate() + offset);
                 const dd = String(d.getDate()).padStart(2, '0');
                 const mm = String(d.getMonth() + 1).padStart(2, '0');
-                const yyyy = d.getFullYear();
-                const dateKey = `${dd}.${mm}.${yyyy}`;
+                const dateKey = formatDateKey(d);
                 const label = offset === 0 ? `Сегодня (${dd}.${mm})` : `${days[d.getDay()]} ${dd}.${mm}`;
 
                 if (offset === 0) {
@@ -169,7 +175,7 @@
                     document.querySelectorAll('.date-chip').forEach(c => c.classList.remove('active'));
                     chip.classList.add('active');
                     selectedDateStr = dateKey;
-                    loadProgramForDate(dateKey);
+                    loadProgramForDate(dateKey, offset);
                 };
                 bar.appendChild(chip);
             }
@@ -190,35 +196,118 @@
             });
         }
 
-        async function loadProgramForDate(dateKey) {
+        // Извлекаем точную ссылку на страницу выбранной даты со страницы /programms/
+        function findDateUrlInHtml(html, dateKey) {
+            const doc = new DOMParser().parseFromString(html, 'text/html');
+            const shortDate = dateKey.slice(0, 5); // Например, "10.12"
+            const links = Array.from(doc.querySelectorAll('a[href]'));
+            for (const a of links) {
+                const txt = (a.textContent || '').trim();
+                const href = a.getAttribute('href') || '';
+                if ((txt.includes(shortDate) || href.includes(dateKey) || href.includes(shortDate)) && href.includes('programm')) {
+                    return href.startsWith('http') ? href : BASE_URL + href;
+                }
+            }
+            return null;
+        }
+
+        async function loadProgramForDate(dateKey, offset) {
             const listEl = document.getElementById('channelsList');
             listEl.innerHTML = '<div class="loader">Загрузка программы передач...</div>';
-            const cacheKey = 'mtis_cache_full_' + dateKey;
+            const cacheKey = 'mtis_cache_v3_' + dateKey;
+
+            // 1. Всегда заранее фоново сохраняем программы на сегодня и следующие 3 дня в локальный архив
+            // чтобы при наступлении следующих дней они оставались в архиве за прошлые дни
+            if (offset === 0) {
+                prefetchFutureDays();
+            }
 
             try {
-                // Запрашиваем полную сетку вещания на конкретную дату (включая сегодня и прошлые дни)
-                const url = `${BASE_URL}/programms/?date=${dateKey}`;
-                const html = await fetchHtml(url);
-                const parsed = parseProgramHtml(html);
+                // Сначала открываем базовую страницу программы, чтобы получить актуальные ссылки вкладок дат на сайте МТИС
+                const baseHtml = await fetchHtml(`${BASE_URL}/programms/`);
+                const exactUrl = findDateUrlInHtml(baseHtml, dateKey);
+
+                let targetHtml = '';
+                if (exactUrl) {
+                    targetHtml = await fetchHtml(exactUrl);
+                } else {
+                    // Пробуем стандартные форматы параметров даты Битрикса (ДД.ММ.ГГГГ и ГГГГ-ММ-ДД)
+                    const parts = dateKey.split('.');
+                    const isoDate = `${parts[2]}-${parts[1]}-${parts[0]}`;
+                    targetHtml = await fetchHtml(`${BASE_URL}/programms/?date=${dateKey}`);
+                    if (parseProgramHtml(targetHtml).length === 0) {
+                        targetHtml = await fetchHtml(`${BASE_URL}/programms/?date=${isoDate}`);
+                    }
+                }
+
+                let parsed = parseProgramHtml(targetHtml);
+
+                // Если на сегодня по прямой ссылке ничего не вернулось, парсим главную страницу
+                if (parsed.length === 0 && offset === 0) {
+                    parsed = parseProgramHtml(baseHtml);
+                }
 
                 if (parsed.length > 0) {
+                    const cached = localStorage.getItem(cacheKey);
+                    if (cached) {
+                        // Объединяем: если в локальном кэше с утра сохранилось полное расписание на сегодня,
+                        // дополняем вечерний блок прошедшими утренними передачами
+                        const oldData = JSON.parse(cached);
+                        parsed = mergePrograms(oldData, parsed);
+                    }
                     channelsData = parsed;
                     localStorage.setItem(cacheKey, JSON.stringify(parsed));
                     renderChannels();
                     return;
-                } else {
-                    throw new Error('Список передач пуст');
                 }
+                throw new Error('Архив на сервере очищен');
             } catch (e) {
                 const cached = localStorage.getItem(cacheKey);
                 if (cached) {
                     channelsData = JSON.parse(cached);
                     renderChannels();
                 } else {
-                    const errMsg = e && e.error ? e.error : (e.message || 'Нет данных');
-                    listEl.innerHTML = `<div class="loader">Данные за ${dateKey} недоступны (${errMsg}).<br>Попробуйте выбрать другую дату.</div>`;
+                    listEl.innerHTML = `<div class="loader">Сервер МТИС удаляет расписание за прошедшие дни (${dateKey}).<br><br>Приложение автоматически сохраняет все дни заранее: как только пройдут сегодняшние и будущие дни, они останутся доступными в этом архиве.</div>`;
                 }
             }
+        }
+
+        // Фоновое сохранение расписания на ближайшие дни для формирования локального архива
+        async function prefetchFutureDays() {
+            try {
+                const baseHtml = await fetchHtml(`${BASE_URL}/programms/`);
+                for (let i = 1; i <= 3; i++) {
+                    const d = new Date();
+                    d.setDate(d.getDate() + i);
+                    const fKey = formatDateKey(d);
+                    const fCacheKey = 'mtis_cache_v3_' + fKey;
+                    if (!localStorage.getItem(fCacheKey)) {
+                        const fUrl = findDateUrlInHtml(baseHtml, fKey) || `${BASE_URL}/programms/?date=${fKey}`;
+                        const fHtml = await fetchHtml(fUrl);
+                        const fParsed = parseProgramHtml(fHtml);
+                        if (fParsed.length > 0) {
+                            localStorage.setItem(fCacheKey, JSON.stringify(fParsed));
+                        }
+                    }
+                }
+            } catch (e) {}
+        }
+
+        // Объединение утренних и вечерних передач для текущего дня
+        function mergePrograms(oldList, newList) {
+            const map = new Map();
+            oldList.forEach(ch => map.set(ch.name, ch));
+            newList.forEach(ch => {
+                if (!map.has(ch.name)) {
+                    map.set(ch.name, ch);
+                } else {
+                    const existing = map.get(ch.name);
+                    if (ch.programs.length >= existing.programs.length) {
+                        map.set(ch.name, ch);
+                    }
+                }
+            });
+            return Array.from(map.values());
         }
 
         function isGarbageTitle(str) {
@@ -259,7 +348,6 @@
                     if (logo && logo.startsWith('/')) logo = BASE_URL + logo;
 
                     const existing = channelMap.get(channelName);
-                    // Оставляем вариант канала, у которого больше передач в расписании и есть логотип
                     if (!existing || timeLines.length > existing.programs.length || (!existing.logo && logo)) {
                         channelMap.set(channelName, {
                             name: channelName,
