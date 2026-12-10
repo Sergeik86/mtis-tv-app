@@ -38,8 +38,10 @@ jobs:
           yes | sdkmanager --licenses || true
           npm install -g cordova
           
+          # Создаём проект Cordova с названием МТИС
           cordova create build_dir by.mtis.tvguide "МТИС"
           
+          # Копируем index.html из корня или из папки www
           if [ -f index.html ]; then
             cp index.html build_dir/www/index.html
           elif [ -f www/index.html ]; then
@@ -49,25 +51,30 @@ jobs:
             exit 1
           fi
 
+          # Копируем иконку, где бы она ни лежала
           ICON_PATH=$(find . -maxdepth 2 -iname "icon.png" | head -n 1)
           if [ -n "$ICON_PATH" ]; then
             cp "$ICON_PATH" build_dir/icon.png
-            sed -i 's|</widget>|    <platform name="android">\n        <icon src="icon.png" background="icon.png" foreground="icon.png" />\n    </platform>\n</widget>|g' build_dir/config.xml
           fi
           
+          # Переходим в папку проекта и добавляем платформу Android
           cd build_dir
           cordova platform add android@13.0.0
           sed -i 's/versioncompare:1.4.1/versioncompare:1.4.0/g' platforms/android/build.gradle platforms/android/CordovaLib/cordova.gradle || true
           
+          # Заменяем все иконки Android на нашу icon.png и убираем стандартный XML-робот
           if [ -f icon.png ]; then
+            rm -rf platforms/android/app/src/main/res/mipmap-anydpi-v26 || true
             find platforms/android/app/src/main/res -name "ic_launcher*.png" -exec cp icon.png {} \;
+            find platforms/android/app/src/main/res -name "ic_launcher*.webp" -exec cp icon.png {} \;
           fi
           
           cordova plugin add cordova-plugin-advanced-http
           cordova build android --debug
           
+          # Копируем готовый APK в корень репозитория
           cd ..
-          APK_FILE=$(find . -name "*.apk" | head -n 1)
+          APK_FILE=$(find build_dir -name "*.apk" | head -n 1)
           cp "$APK_FILE" ./mtis-tv.apk
 
       - name: Upload APK artifact
