@@ -119,10 +119,14 @@
     <script>
         const BASE_URL = 'https://www.mtis.by';
         let selectedDateStr = '';
-        let todayDateStr = '';
         let channelsData = [];
         let customNumbers = JSON.parse(localStorage.getItem('mtis_channel_numbers') || '{}');
         let editMode = false;
+
+        const IGNORED_TITLES = [
+            'свернуть', 'развернуть', 'показать все', 'скрыть',
+            'сейчас в эфире', 'сегодня', 'завтра', 'программа тв'
+        ];
 
         document.addEventListener('deviceready', () => {
             if (window.cordova && cordova.plugin && cordova.plugin.http) {
@@ -137,7 +141,7 @@
 
         function initApp() {
             buildDatesBar();
-            loadProgramForDate(selectedDateStr, 0);
+            loadProgramForDate(selectedDateStr);
         }
 
         function buildDatesBar() {
@@ -156,7 +160,6 @@
 
                 if (offset === 0) {
                     selectedDateStr = dateKey;
-                    todayDateStr = dateKey;
                 }
 
                 const chip = document.createElement('div');
@@ -166,7 +169,7 @@
                     document.querySelectorAll('.date-chip').forEach(c => c.classList.remove('active'));
                     chip.classList.add('active');
                     selectedDateStr = dateKey;
-                    loadProgramForDate(dateKey, offset);
+                    loadProgramForDate(dateKey);
                 };
                 bar.appendChild(chip);
             }
@@ -187,25 +190,14 @@
             });
         }
 
-        async function loadProgramForDate(dateKey, offset) {
+        async function loadProgramForDate(dateKey) {
             const listEl = document.getElementById('channelsList');
             listEl.innerHTML = '<div class="loader">Загрузка программы передач...</div>';
-            const cacheKey = 'mtis_cache_' + dateKey;
-
-            if (offset < 0) {
-                const cached = localStorage.getItem(cacheKey);
-                if (cached) {
-                    channelsData = JSON.parse(cached);
-                    renderChannels();
-                    return;
-                }
-            }
+            const cacheKey = 'mtis_cache_full_' + dateKey;
 
             try {
-                const url = offset === 0 
-                    ? `${BASE_URL}/programms/` 
-                    : `${BASE_URL}/programms/?date=${dateKey}`;
-                
+                // Запрашиваем полную сетку вещания на конкретную дату (включая сегодня и прошлые дни)
+                const url = `${BASE_URL}/programms/?date=${dateKey}`;
                 const html = await fetchHtml(url);
                 const parsed = parseProgramHtml(html);
 
@@ -213,8 +205,9 @@
                     channelsData = parsed;
                     localStorage.setItem(cacheKey, JSON.stringify(parsed));
                     renderChannels();
+                    return;
                 } else {
-                    throw new Error('Каналы не распознаны в ответе сервера');
+                    throw new Error('Список передач пуст');
                 }
             } catch (e) {
                 const cached = localStorage.getItem(cacheKey);
@@ -222,23 +215,30 @@
                     channelsData = JSON.parse(cached);
                     renderChannels();
                 } else {
-                    const errMsg = e && e.error ? e.error : (e.message || 'Нет соединения');
-                    listEl.innerHTML = `<div class="loader">Не удалось загрузить данные (${errMsg}).<br>Для прошлых дней архив сохраняется автоматически после их просмотра.</div>`;
+                    const errMsg = e && e.error ? e.error : (e.message || 'Нет данных');
+                    listEl.innerHTML = `<div class="loader">Данные за ${dateKey} недоступны (${errMsg}).<br>Попробуйте выбрать другую дату.</div>`;
                 }
             }
         }
 
+        function isGarbageTitle(str) {
+            const lower = str.toLowerCase().trim();
+            if (lower.length < 2 || lower.length > 45) return true;
+            if (/^\d{2}:\d{2}/.test(lower)) return true;
+            return IGNORED_TITLES.some(bad => lower === bad || lower.startsWith(bad + ' '));
+        }
+
         function parseProgramHtml(html) {
             const doc = new DOMParser().parseFromString(html, 'text/html');
-            const result = [];
-            const seenNames = new Set();
+            const channelMap = new Map();
 
             const candidates = doc.querySelectorAll('div, li, article');
             candidates.forEach(block => {
                 if (block.querySelectorAll('img').length > 2) return;
 
                 const timeLines = [];
-                const textBlocks = block.innerText ? block.innerText.split('\n') : [];
+                const rawText = block.innerText || '';
+                const textBlocks = rawText.split('\n');
                 let channelName = '';
 
                 textBlocks.forEach(rawLine => {
@@ -247,23 +247,30 @@
                     const match = line.match(/^(\d{2}:\d{2})\s+(.+)$/);
                     if (match) {
                         timeLines.push({ time: match[1], title: match[2] });
-                    } else if (!channelName && line.length >= 2 && line.length <= 45 && !line.includes('Программа') && !line.includes('Сейчас')) {
+                    } else if (!channelName && !isGarbageTitle(line)) {
                         channelName = line;
                     }
                 });
 
-                if (channelName && timeLines.length > 0 && !seenNames.has(channelName)) {
+                if (channelName && timeLines.length > 0) {
                     const img = block.querySelector('img');
                     let logo = img ? (img.getAttribute('data-src') || img.getAttribute('src') || '') : '';
                     if (logo.startsWith('data:image')) logo = '';
                     if (logo && logo.startsWith('/')) logo = BASE_URL + logo;
 
-                    seenNames.add(channelName);
-                    result.push({ name: channelName, logo, programs: timeLines });
+                    const existing = channelMap.get(channelName);
+                    // Оставляем вариант канала, у которого больше передач в расписании и есть логотип
+                    if (!existing || timeLines.length > existing.programs.length || (!existing.logo && logo)) {
+                        channelMap.set(channelName, {
+                            name: channelName,
+                            logo: logo || (existing ? existing.logo : ''),
+                            programs: existing && existing.programs.length > timeLines.length ? existing.programs : timeLines
+                        });
+                    }
                 }
             });
 
-            return result;
+            return Array.from(channelMap.values());
         }
 
         function renderChannels() {
