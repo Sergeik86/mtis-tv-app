@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>МТИС ТВ</title>
+    <title>МТИС</title>
     <script src="cordova.js"></script>
     <style>
         :root {
@@ -19,9 +19,9 @@
         body { background-color: var(--bg-main); color: var(--text-primary); padding-bottom: 65px; }
         
         header { position: sticky; top: 0; z-index: 100; background: var(--bg-header); border-bottom: 1px solid var(--border); padding: 10px; }
-        .top-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
-        .search-input { flex: 1; background: var(--bg-card); border: 1px solid var(--border); color: var(--text-primary); padding: 8px 12px; border-radius: 8px; font-size: 14px; outline: none; }
-        .btn { background: var(--bg-card); color: var(--accent); border: 1px solid var(--border); padding: 8px 12px; border-radius: 8px; font-size: 13px; cursor: pointer; }
+        .top-bar { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; width: 100%; }
+        .search-input { flex: 1; min-width: 0; background: var(--bg-card); border: 1px solid var(--border); color: var(--text-primary); padding: 8px 10px; border-radius: 8px; font-size: 14px; outline: none; }
+        .btn { background: var(--bg-card); color: var(--accent); border: 1px solid var(--border); padding: 8px 10px; border-radius: 8px; font-size: 13px; cursor: pointer; white-space: nowrap; flex-shrink: 0; }
         .btn-accent { background: var(--accent); color: #000; font-weight: bold; border: none; }
 
         .dates-bar { display: flex; overflow-x: auto; gap: 6px; padding-bottom: 4px; scrollbar-width: none; }
@@ -49,8 +49,14 @@
         .modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.85); z-index: 200; padding: 16px; overflow-y: auto; }
         .modal-box { background: var(--bg-card); border-radius: 12px; padding: 16px; max-width: 500px; margin: 20px auto; border: 1px solid var(--border); }
         .modal-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
-        .prog-row { display: flex; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
+        
+        /* Стили и покраска передач */
+        .prog-row { display: flex; align-items: center; gap: 10px; padding: 9px 8px; border-bottom: 1px solid var(--border); font-size: 14px; border-radius: 6px; }
         .prog-time { color: var(--accent); font-weight: bold; min-width: 45px; }
+        .prog-past { opacity: 0.45; }
+        .prog-current { background: rgba(187, 134, 252, 0.16); border-left: 3px solid var(--accent); font-weight: 600; opacity: 1; }
+        .live-badge { background: var(--accent); color: #000; font-size: 10px; font-weight: bold; padding: 2px 6px; border-radius: 4px; margin-left: auto; flex-shrink: 0; }
+
         textarea { width: 100%; height: 140px; background: var(--bg-main); color: var(--text-primary); border: 1px solid var(--border); border-radius: 8px; padding: 8px; font-size: 12px; margin: 10px 0; }
         .loader { text-align: center; padding: 30px; color: var(--text-secondary); line-height: 1.5; }
     </style>
@@ -63,6 +69,7 @@
                 <input type="text" id="searchInput" class="search-input" placeholder="Поиск канала..." oninput="renderChannels()">
                 <button class="btn" id="editBtn" onclick="toggleEditMode()">Ред. №</button>
                 <button class="btn" onclick="openExportModal()">Файл</button>
+                <button class="btn" onclick="forceClearCache()" title="Обновить кэш">↻</button>
             </div>
             <div class="dates-bar" id="datesBar"></div>
         </header>
@@ -74,7 +81,7 @@
     <div id="tab-news" style="display:none;">
         <header>
             <div class="top-bar">
-                <h3>Новости МТИС</h3>
+                <h3 style="flex:1;">Новости МТИС</h3>
                 <button class="btn" onclick="loadNews(true)">Обновить</button>
             </div>
         </header>
@@ -118,15 +125,12 @@
 
     <script>
         const BASE_URL = 'https://www.mtis.by';
+        const MAX_ARCHIVE_DAYS = 14;
         let selectedDateStr = '';
+        let selectedOffset = 0;
         let channelsData = [];
         let customNumbers = JSON.parse(localStorage.getItem('mtis_channel_numbers') || '{}');
         let editMode = false;
-
-        const IGNORED_TITLES = [
-            'свернуть', 'развернуть', 'показать все', 'скрыть',
-            'сейчас в эфире', 'сегодня', 'завтра', 'программа тв'
-        ];
 
         document.addEventListener('deviceready', () => {
             if (window.cordova && cordova.plugin && cordova.plugin.http) {
@@ -140,15 +144,38 @@
         });
 
         function initApp() {
+            cleanOldArchive();
             buildDatesBar();
             loadProgramForDate(selectedDateStr, 0);
         }
 
-        function formatDateKey(dateObj) {
-            const dd = String(dateObj.getDate()).padStart(2, '0');
-            const mm = String(dateObj.getMonth() + 1).padStart(2, '0');
-            const yyyy = dateObj.getFullYear();
-            return `${dd}.${mm}.${yyyy}`;
+        function cleanOldArchive() {
+            const now = new Date();
+            now.setHours(0, 0, 0, 0);
+            const cutoff = now.getTime() - (MAX_ARCHIVE_DAYS * 86400000);
+            const toRemove = [];
+
+            for (let i = 0; i < localStorage.length; i++) {
+                const key = localStorage.key(i);
+                if (!key || !key.startsWith('mtis_cache_')) continue;
+                const m = key.match(/(\d{2})\.(\d{2})\.(\d{4})/);
+                if (m) {
+                    const dt = new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
+                    if (dt.getTime() < cutoff) toRemove.push(key);
+                }
+            }
+            toRemove.forEach(k => localStorage.removeItem(k));
+        }
+
+        function forceClearCache() {
+            if (!confirm('Очистить кэш программы и загрузить свежие данные с сайта МТИС?')) return;
+            const toRemove = [];
+            for (let i = 0; i < localStorage.length; i++) {
+                const key = localStorage.key(i);
+                if (key && key.startsWith('mtis_cache_')) toRemove.push(key);
+            }
+            toRemove.forEach(k => localStorage.removeItem(k));
+            loadProgramForDate(selectedDateStr, selectedOffset);
         }
 
         function buildDatesBar() {
@@ -161,11 +188,13 @@
                 d.setDate(d.getDate() + offset);
                 const dd = String(d.getDate()).padStart(2, '0');
                 const mm = String(d.getMonth() + 1).padStart(2, '0');
-                const dateKey = formatDateKey(d);
+                const yyyy = d.getFullYear();
+                const dateKey = `${dd}.${mm}.${yyyy}`;
                 const label = offset === 0 ? `Сегодня (${dd}.${mm})` : `${days[d.getDay()]} ${dd}.${mm}`;
 
                 if (offset === 0) {
                     selectedDateStr = dateKey;
+                    selectedOffset = 0;
                 }
 
                 const chip = document.createElement('div');
@@ -175,6 +204,7 @@
                     document.querySelectorAll('.date-chip').forEach(c => c.classList.remove('active'));
                     chip.classList.add('active');
                     selectedDateStr = dateKey;
+                    selectedOffset = offset;
                     loadProgramForDate(dateKey, offset);
                 };
                 bar.appendChild(chip);
@@ -196,138 +226,59 @@
             });
         }
 
-        // Извлекаем точную ссылку на страницу выбранной даты со страницы /programms/
-        function findDateUrlInHtml(html, dateKey) {
-            const doc = new DOMParser().parseFromString(html, 'text/html');
-            const shortDate = dateKey.slice(0, 5); // Например, "10.12"
-            const links = Array.from(doc.querySelectorAll('a[href]'));
-            for (const a of links) {
-                const txt = (a.textContent || '').trim();
-                const href = a.getAttribute('href') || '';
-                if ((txt.includes(shortDate) || href.includes(dateKey) || href.includes(shortDate)) && href.includes('programm')) {
-                    return href.startsWith('http') ? href : BASE_URL + href;
-                }
-            }
-            return null;
-        }
-
         async function loadProgramForDate(dateKey, offset) {
             const listEl = document.getElementById('channelsList');
             listEl.innerHTML = '<div class="loader">Загрузка программы передач...</div>';
-            const cacheKey = 'mtis_cache_v3_' + dateKey;
+            const cacheKey = 'mtis_cache_' + dateKey;
 
-            // 1. Всегда заранее фоново сохраняем программы на сегодня и следующие 3 дня в локальный архив
-            // чтобы при наступлении следующих дней они оставались в архиве за прошлые дни
-            if (offset === 0) {
-                prefetchFutureDays();
+            const cached = localStorage.getItem(cacheKey);
+            if (cached && offset < 0) {
+                channelsData = JSON.parse(cached);
+                renderChannels();
+                return;
             }
 
             try {
-                // Сначала открываем базовую страницу программы, чтобы получить актуальные ссылки вкладок дат на сайте МТИС
-                const baseHtml = await fetchHtml(`${BASE_URL}/programms/`);
-                const exactUrl = findDateUrlInHtml(baseHtml, dateKey);
-
-                let targetHtml = '';
-                if (exactUrl) {
-                    targetHtml = await fetchHtml(exactUrl);
-                } else {
-                    // Пробуем стандартные форматы параметров даты Битрикса (ДД.ММ.ГГГГ и ГГГГ-ММ-ДД)
-                    const parts = dateKey.split('.');
-                    const isoDate = `${parts[2]}-${parts[1]}-${parts[0]}`;
-                    targetHtml = await fetchHtml(`${BASE_URL}/programms/?date=${dateKey}`);
-                    if (parseProgramHtml(targetHtml).length === 0) {
-                        targetHtml = await fetchHtml(`${BASE_URL}/programms/?date=${isoDate}`);
-                    }
-                }
-
-                let parsed = parseProgramHtml(targetHtml);
-
-                // Если на сегодня по прямой ссылке ничего не вернулось, парсим главную страницу
-                if (parsed.length === 0 && offset === 0) {
-                    parsed = parseProgramHtml(baseHtml);
-                }
+                const url = `${BASE_URL}/programms/?date=${dateKey}`;
+                const html = await fetchHtml(url);
+                const parsed = parseProgramHtml(html);
 
                 if (parsed.length > 0) {
-                    const cached = localStorage.getItem(cacheKey);
                     if (cached) {
-                        // Объединяем: если в локальном кэше с утра сохранилось полное расписание на сегодня,
-                        // дополняем вечерний блок прошедшими утренними передачами
-                        const oldData = JSON.parse(cached);
-                        parsed = mergePrograms(oldData, parsed);
+                        const oldParsed = JSON.parse(cached);
+                        if (oldParsed && oldParsed[0] && parsed[0] && oldParsed[0].programs.length > parsed[0].programs.length) {
+                            channelsData = oldParsed;
+                            renderChannels();
+                            return;
+                        }
                     }
                     channelsData = parsed;
                     localStorage.setItem(cacheKey, JSON.stringify(parsed));
                     renderChannels();
-                    return;
+                } else {
+                    throw new Error('Нет данных');
                 }
-                throw new Error('Архив на сервере очищен');
             } catch (e) {
-                const cached = localStorage.getItem(cacheKey);
                 if (cached) {
                     channelsData = JSON.parse(cached);
                     renderChannels();
                 } else {
-                    listEl.innerHTML = `<div class="loader">Сервер МТИС удаляет расписание за прошедшие дни (${dateKey}).<br><br>Приложение автоматически сохраняет все дни заранее: как только пройдут сегодняшние и будущие дни, они останутся доступными в этом архиве.</div>`;
+                    listEl.innerHTML = `<div class="loader">Нет данных за выбранную дату (${dateKey}).<br>Архив сохраняется автоматически при просмотре.</div>`;
                 }
             }
-        }
-
-        // Фоновое сохранение расписания на ближайшие дни для формирования локального архива
-        async function prefetchFutureDays() {
-            try {
-                const baseHtml = await fetchHtml(`${BASE_URL}/programms/`);
-                for (let i = 1; i <= 3; i++) {
-                    const d = new Date();
-                    d.setDate(d.getDate() + i);
-                    const fKey = formatDateKey(d);
-                    const fCacheKey = 'mtis_cache_v3_' + fKey;
-                    if (!localStorage.getItem(fCacheKey)) {
-                        const fUrl = findDateUrlInHtml(baseHtml, fKey) || `${BASE_URL}/programms/?date=${fKey}`;
-                        const fHtml = await fetchHtml(fUrl);
-                        const fParsed = parseProgramHtml(fHtml);
-                        if (fParsed.length > 0) {
-                            localStorage.setItem(fCacheKey, JSON.stringify(fParsed));
-                        }
-                    }
-                }
-            } catch (e) {}
-        }
-
-        // Объединение утренних и вечерних передач для текущего дня
-        function mergePrograms(oldList, newList) {
-            const map = new Map();
-            oldList.forEach(ch => map.set(ch.name, ch));
-            newList.forEach(ch => {
-                if (!map.has(ch.name)) {
-                    map.set(ch.name, ch);
-                } else {
-                    const existing = map.get(ch.name);
-                    if (ch.programs.length >= existing.programs.length) {
-                        map.set(ch.name, ch);
-                    }
-                }
-            });
-            return Array.from(map.values());
-        }
-
-        function isGarbageTitle(str) {
-            const lower = str.toLowerCase().trim();
-            if (lower.length < 2 || lower.length > 45) return true;
-            if (/^\d{2}:\d{2}/.test(lower)) return true;
-            return IGNORED_TITLES.some(bad => lower === bad || lower.startsWith(bad + ' '));
         }
 
         function parseProgramHtml(html) {
             const doc = new DOMParser().parseFromString(html, 'text/html');
             const channelMap = new Map();
+            const ignoreWords = ['свернуть', 'развернуть', 'сейчас в эфире', 'программа передач', 'все каналы', 'телепрограмма'];
 
             const candidates = doc.querySelectorAll('div, li, article');
             candidates.forEach(block => {
                 if (block.querySelectorAll('img').length > 2) return;
 
                 const timeLines = [];
-                const rawText = block.innerText || '';
-                const textBlocks = rawText.split('\n');
+                const textBlocks = block.innerText ? block.innerText.split('\n') : [];
                 let channelName = '';
 
                 textBlocks.forEach(rawLine => {
@@ -336,8 +287,11 @@
                     const match = line.match(/^(\d{2}:\d{2})\s+(.+)$/);
                     if (match) {
                         timeLines.push({ time: match[1], title: match[2] });
-                    } else if (!channelName && !isGarbageTitle(line)) {
-                        channelName = line;
+                    } else if (!channelName && line.length >= 2 && line.length <= 45) {
+                        const lower = line.toLowerCase();
+                        if (!ignoreWords.some(w => lower === w || lower.startsWith('программа передач'))) {
+                            channelName = line;
+                        }
                     }
                 });
 
@@ -352,13 +306,35 @@
                         channelMap.set(channelName, {
                             name: channelName,
                             logo: logo || (existing ? existing.logo : ''),
-                            programs: existing && existing.programs.length > timeLines.length ? existing.programs : timeLines
+                            programs: timeLines
                         });
                     }
                 }
             });
 
             return Array.from(channelMap.values());
+        }
+
+        function getCurrentProgramIndex(programs) {
+            if (selectedOffset !== 0) return -1;
+            const now = new Date();
+            const nowMins = now.getHours() * 60 + now.getMinutes();
+            let currentIdx = -1;
+            let prevMins = -1;
+
+            for (let i = 0; i < programs.length; i++) {
+                const [hh, mm] = programs[i].time.split(':').map(Number);
+                let mins = hh * 60 + mm;
+                if (prevMins > 720 && mins < 360) mins += 1440;
+                prevMins = mins;
+
+                if (mins <= nowMins) {
+                    currentIdx = i;
+                } else {
+                    break;
+                }
+            }
+            return currentIdx;
         }
 
         function renderChannels() {
@@ -390,12 +366,22 @@
                     ? `<input type="number" class="num-input" value="${num}" onchange="updateChannelNum('${ch.name.replace(/'/g, "\\'")}', this.value)">`
                     : `<div class="ch-num">${num}</div>`;
 
-                const firstProg = ch.programs[0] ? `${ch.programs[0].time} ${ch.programs[0].title}` : '';
-                const logoHtml = ch.logo 
+                const curIdx = getCurrentProgramIndex(ch.programs);
+                const previewProg = curIdx >= 0 ? ch.programs[curIdx] : ch.programs[0];
+                const firstProg = previewProg ? `${previewProg.time} ${previewProg.title}` : '';
+
+                const logoHtml = ch.logo
                     ? `<img class="ch-logo" src="${ch.logo}" alt="" onerror="this.style.display='none'">`
                     : `<div class="ch-logo" style="display:flex;align-items:center;justify-content:center;color:#000;font-weight:bold;font-size:12px;">ТВ</div>`;
 
-                card.innerHTML = `${numHtml} ${logoHtml} <div class="ch-info"> <div class="ch-title">${ch.name}</div> <div class="ch-now">${firstProg}</div> </div>`;
+                card.innerHTML = `
+                    ${numHtml}
+                    ${logoHtml}
+                    <div class="ch-info">
+                        <div class="ch-title">${ch.name}</div>
+                        <div class="ch-now">${firstProg}</div>
+                    </div>
+                `;
 
                 if (!editMode) {
                     card.onclick = () => openChannelModal(ch);
@@ -426,8 +412,32 @@
         function openChannelModal(channel) {
             document.getElementById('modalChannelTitle').innerText = channel.name;
             const container = document.getElementById('modalProgramList');
-            container.innerHTML = channel.programs.map(p => `<div class="prog-row"> <div class="prog-time">${p.time}</div> <div>${p.title}</div> </div>`).join('');
+            const curIdx = getCurrentProgramIndex(channel.programs);
+
+            container.innerHTML = channel.programs.map((p, idx) => {
+                let rowClass = 'prog-row';
+                let badge = '';
+                if (curIdx >= 0) {
+                    if (idx < curIdx) rowClass += ' prog-past';
+                    if (idx === curIdx) {
+                        rowClass += ' prog-current';
+                        badge = '<span class="live-badge">В эфире</span>';
+                    }
+                }
+                return `
+                    <div class="${rowClass}" ${idx === curIdx ? 'id="currentProgRow"' : ''}>
+                        <div class="prog-time">${p.time}</div>
+                        <div>${p.title}</div>
+                        ${badge}
+                    </div>
+                `;
+            }).join('');
+
             document.getElementById('programModal').style.display = 'block';
+            const activeRow = document.getElementById('currentProgRow');
+            if (activeRow) {
+                setTimeout(() => activeRow.scrollIntoView({ behavior: 'smooth', block: 'center' }), 100);
+            }
         }
 
         function openExportModal() {
@@ -493,11 +503,15 @@
                     }
                 });
 
-                newsEl.innerHTML = items.map(n => `<div class="news-card"> ${n.date ? `<div class="news-date">${n.date}</div>` : ''} <div class="news-title">${n.title}</div> </div>`).join('') || '<div class="loader">Новости не найдены</div>';
+                newsEl.innerHTML = items.map(n => `
+                    <div class="news-card">
+                        ${n.date ? `<div class="news-date">${n.date}</div>` : ''}
+                        <div class="news-title">${n.title}</div>
+                    </div>
+                `).join('') || '<div class="loader">Новости не найдены</div>';
                 newsLoaded = true;
             } catch (e) {
-                const errMsg = e && e.error ? e.error : (e.message || 'Ошибка сети');
-                newsEl.innerHTML = `<div class="loader">Ошибка загрузки новостей (${errMsg}).</div>`;
+                newsEl.innerHTML = '<div class="loader">Ошибка загрузки новостей.</div>';
             }
         }
 
@@ -513,94 +527,5 @@
             document.getElementById(id).style.display = 'none';
         }
     </script>
-    <script>
-(function() {
-    // Настройка срока хранения архива (в днях)
-    const MAX_ARCHIVE_DAYS = 14;
-
-    // 1. Автоочистка старого архива из localStorage
-    function cleanOldArchive() {
-        const now = new Date();
-        now.setHours(0, 0, 0, 0);
-        const cutoffTime = now.getTime() - (MAX_ARCHIVE_DAYS * 24 * 60 * 60 * 1000);
-        
-        const keysToRemove = [];
-        for (let i = 0; i < localStorage.length; i++) {
-            const key = localStorage.key(i);
-            if (!key) continue;
-
-            // Ищем даты формата ГГГГ-ММ-ДД в ключах кэша
-            const isoMatch = key.match(/(\d{4})-(\d{2})-(\d{2})/);
-            if (isoMatch) {
-                const entryDate = new Date(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]));
-                if (entryDate.getTime() < cutoffTime) {
-                    keysToRemove.push(key);
-                }
-                continue;
-            }
-
-            // Ищем даты формата ДД.ММ.ГГГГ в ключах кэша
-            const ruMatch = key.match(/(\d{2})\.(\d{2})\.(\d{4})/);
-            if (ruMatch) {
-                const entryDate = new Date(Number(ruMatch[3]), Number(ruMatch[2]) - 1, Number(ruMatch[1]));
-                if (entryDate.getTime() < cutoffTime) {
-                    keysToRemove.push(key);
-                }
-            }
-        }
-
-        keysToRemove.forEach(k => localStorage.removeItem(k));
-        if (keysToRemove.length > 0) {
-            console.log('Очищено старых записей архива:', keysToRemove.length);
-        }
-    }
-
-    // 2. Добавление кнопки принудительного обновления кэша
-    function addRefreshCacheButton() {
-        // Находим кнопку «Файл» в верхней панели, чтобы поставить кнопку рядом
-        const topButtons = Array.from(document.querySelectorAll('button'));
-        const fileBtn = topButtons.find(btn => btn.textContent.trim() === 'Файл');
-        if (!fileBtn || document.getElementById('forceRefreshCacheBtn')) return;
-
-        const refreshBtn = document.createElement('button');
-        refreshBtn.id = 'forceRefreshCacheBtn';
-        refreshBtn.title = 'Обновить кэш с сервера МТИС';
-        refreshBtn.innerHTML = '↻';
-        
-        // Копируем стили соседней кнопки для единого дизайна
-        refreshBtn.className = fileBtn.className;
-        refreshBtn.style.marginLeft = '6px';
-        refreshBtn.style.paddingLeft = '10px';
-        refreshBtn.style.paddingRight = '10px';
-        refreshBtn.style.fontWeight = 'bold';
-
-        refreshBtn.addEventListener('click', () => {
-            const confirmClear = confirm('Очистить сохранённый кэш программы и загрузить свежие данные с сервера МТИС?');
-            if (!confirmClear) return;
-
-            // Удаляем только кэш телепрограммы, не затрагивая пользовательские настройки (например, Ред. №)
-            const keysToDelete = [];
-            for (let i = 0; i < localStorage.length; i++) {
-                const key = localStorage.key(i);
-                if (key && (/(\d{4}-\d{2}-\d{2})|(\d{2}\.\d{2}\.\d{4})/.test(key) || key.toLowerCase().includes('cache') || key.toLowerCase().includes('schedule'))) {
-                    keysToDelete.push(key);
-                }
-            }
-            keysToDelete.forEach(k => localStorage.removeItem(k));
-
-            // Перезагружаем страницу для скачивания свежей сетки вещания
-            location.reload();
-        });
-
-        fileBtn.parentNode.insertBefore(refreshBtn, fileBtn.nextSibling);
-    }
-
-    // Запуск при загрузке приложения
-    window.addEventListener('DOMContentLoaded', () => {
-        cleanOldArchive();
-        addRefreshCacheButton();
-    });
-})();
-</script>
 </body>
 </html>
