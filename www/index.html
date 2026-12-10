@@ -50,12 +50,15 @@
         .modal-box { background: var(--bg-card); border-radius: 12px; padding: 16px; max-width: 500px; margin: 20px auto; border: 1px solid var(--border); }
         .modal-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
         
-        /* Стили и покраска передач */
+        /* Стили передач и уведомлений */
         .prog-row { display: flex; align-items: center; gap: 10px; padding: 9px 8px; border-bottom: 1px solid var(--border); font-size: 14px; border-radius: 6px; }
         .prog-time { color: var(--accent); font-weight: bold; min-width: 45px; }
+        .prog-name { flex: 1; }
         .prog-past { opacity: 0.45; }
         .prog-current { background: rgba(187, 134, 252, 0.16); border-left: 3px solid var(--accent); font-weight: 600; opacity: 1; }
-        .live-badge { background: var(--accent); color: #000; font-size: 10px; font-weight: bold; padding: 2px 6px; border-radius: 4px; margin-left: auto; flex-shrink: 0; }
+        .live-badge { background: var(--accent); color: #000; font-size: 10px; font-weight: bold; padding: 2px 6px; border-radius: 4px; flex-shrink: 0; }
+        .bell-btn { background: transparent; border: 1px solid var(--border); color: var(--text-secondary); border-radius: 6px; padding: 4px 8px; font-size: 14px; cursor: pointer; flex-shrink: 0; }
+        .bell-btn.active { background: rgba(187, 134, 252, 0.2); border-color: var(--accent); color: var(--accent); }
 
         textarea { width: 100%; height: 140px; background: var(--bg-main); color: var(--text-primary); border: 1px solid var(--border); border-radius: 8px; padding: 8px; font-size: 12px; margin: 10px 0; }
         .loader { text-align: center; padding: 30px; color: var(--text-secondary); line-height: 1.5; }
@@ -130,11 +133,16 @@
         let selectedOffset = 0;
         let channelsData = [];
         let customNumbers = JSON.parse(localStorage.getItem('mtis_channel_numbers') || '{}');
+        let reminders = JSON.parse(localStorage.getItem('mtis_reminders') || '{}');
         let editMode = false;
+        let currentOpenedChannel = null;
 
         document.addEventListener('deviceready', () => {
             if (window.cordova && cordova.plugin && cordova.plugin.http) {
                 cordova.plugin.http.setServerTrustMode('nocheck', () => {}, () => {});
+            }
+            if (window.cordova && cordova.plugins && cordova.plugins.notification) {
+                cordova.plugins.notification.local.requestPermission(granted => {});
             }
             initApp();
         }, false);
@@ -145,6 +153,7 @@
 
         function initApp() {
             cleanOldArchive();
+            cleanOldReminders();
             buildDatesBar();
             loadProgramForDate(selectedDateStr, 0);
         }
@@ -165,6 +174,18 @@
                 }
             }
             toRemove.forEach(k => localStorage.removeItem(k));
+        }
+
+        function cleanOldReminders() {
+            const nowTs = Date.now();
+            let changed = false;
+            Object.keys(reminders).forEach(key => {
+                if (reminders[key].triggerAt < nowTs) {
+                    delete reminders[key];
+                    changed = true;
+                }
+            });
+            if (changed) localStorage.setItem('mtis_reminders', JSON.stringify(reminders));
         }
 
         function forceClearCache() {
@@ -409,10 +430,89 @@
             }
         }
 
+        // Вычисление точного времени начала передачи с учётом перехода через полночь
+        function getProgramStartDate(dateStr, timeStr, idx, programs) {
+            const [dd, mm, yyyy] = dateStr.split('.').map(Number);
+            const [hh, min] = timeStr.split(':').map(Number);
+            const dt = new Date(yyyy, mm - 1, dd, hh, min, 0);
+
+            if (idx > 0 && hh < 6) {
+                const [firstHh] = programs[0].time.split(':').map(Number);
+                if (firstHh >= 6) {
+                    dt.setDate(dt.getDate() + 1);
+                }
+            }
+            return dt;
+        }
+
+        // Установка / отмена уведомления о начале передачи
+        function toggleReminder(idx) {
+            if (!currentOpenedChannel) return;
+            const prog = currentOpenedChannel.programs[idx];
+            const remKey = `${selectedDateStr}_${currentOpenedChannel.name}_${prog.time}`;
+
+            if (reminders[remKey]) {
+                const notifId = reminders[remKey].id;
+                if (window.cordova && cordova.plugins && cordova.plugins.notification) {
+                    cordova.plugins.notification.local.cancel(notifId);
+                }
+                delete reminders[remKey];
+                localStorage.setItem('mtis_reminders', JSON.stringify(reminders));
+                renderModalPrograms(currentOpenedChannel);
+                return;
+            }
+
+            const startDate = getProgramStartDate(selectedDateStr, prog.time, idx, currentOpenedChannel.programs);
+            // Уведомляем за 5 минут до эфира (если до эфира меньше 5 минут — ровно в момент старта)
+            let triggerTime = startDate.getTime() - (5 * 60 * 1000);
+            if (triggerTime <= Date.now()) {
+                triggerTime = startDate.getTime();
+            }
+
+            if (triggerTime <= Date.now()) {
+                alert('Эта передача уже началась или прошла.');
+                return;
+            }
+
+            const notifId = Math.floor(Math.random() * 2000000000);
+            reminders[remKey] = {
+                id: notifId,
+                triggerAt: triggerTime,
+                channel: currentOpenedChannel.name,
+                title: prog.title,
+                time: prog.time
+            };
+            localStorage.setItem('mtis_reminders', JSON.stringify(reminders));
+
+            if (window.cordova && cordova.plugins && cordova.plugins.notification) {
+                cordova.plugins.notification.local.schedule({
+                    id: notifId,
+                    title: `Скоро в эфире: ${currentOpenedChannel.name}`,
+                    text: `В ${prog.time} начнётся «${prog.title}»`,
+                    trigger: { at: new Date(triggerTime) },
+                    foreground: true,
+                    vibrate: true
+                });
+            }
+
+            renderModalPrograms(currentOpenedChannel);
+        }
+
         function openChannelModal(channel) {
+            currentOpenedChannel = channel;
             document.getElementById('modalChannelTitle').innerText = channel.name;
+            renderModalPrograms(channel);
+            document.getElementById('programModal').style.display = 'block';
+            const activeRow = document.getElementById('currentProgRow');
+            if (activeRow) {
+                setTimeout(() => activeRow.scrollIntoView({ behavior: 'smooth', block: 'center' }), 100);
+            }
+        }
+
+        function renderModalPrograms(channel) {
             const container = document.getElementById('modalProgramList');
             const curIdx = getCurrentProgramIndex(channel.programs);
+            const nowTs = Date.now();
 
             container.innerHTML = channel.programs.map((p, idx) => {
                 let rowClass = 'prog-row';
@@ -424,20 +524,25 @@
                         badge = '<span class="live-badge">В эфире</span>';
                     }
                 }
+
+                const startDate = getProgramStartDate(selectedDateStr, p.time, idx, channel.programs);
+                const remKey = `${selectedDateStr}_${channel.name}_${p.time}`;
+                const isSet = Boolean(reminders[remKey]);
+                const isFuture = startDate.getTime() > nowTs;
+
+                const bellHtml = isFuture
+                    ? `<button class="bell-btn ${isSet ? 'active' : ''}" onclick="toggleReminder(${idx})" title="Напомнить за 5 мин">${isSet ? '🔔' : '🔕'}</button>`
+                    : '';
+
                 return `
                     <div class="${rowClass}" ${idx === curIdx ? 'id="currentProgRow"' : ''}>
                         <div class="prog-time">${p.time}</div>
-                        <div>${p.title}</div>
+                        <div class="prog-name">${p.title}</div>
                         ${badge}
+                        ${bellHtml}
                     </div>
                 `;
             }).join('');
-
-            document.getElementById('programModal').style.display = 'block';
-            const activeRow = document.getElementById('currentProgRow');
-            if (activeRow) {
-                setTimeout(() => activeRow.scrollIntoView({ behavior: 'smooth', block: 'center' }), 100);
-            }
         }
 
         function openExportModal() {
