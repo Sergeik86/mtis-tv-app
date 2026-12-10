@@ -38,14 +38,12 @@ jobs:
           yes | sdkmanager --licenses || true
           npm install -g cordova
           
-          # Приводим структуру проекта в корне к единому виду
           mkdir -p www
           if [ -f index.html ]; then mv index.html www/index.html; fi
           
-          # Создаём чистый config.xml с названием МТИС
           cat << 'EOF' > config.xml
           <?xml version='1.0' encoding='utf-8'?>
-          <widget id="by.mtis.tvguide" version="1.0.0" xmlns="http://w3.org" xmlns:cdv="http://apache.org">
+          <widget id="by.mtis.tvguide" version="1.0.0" xmlns="http://w3.org" xmlns:cdv="http://apache.org" xmlns:android="http://android.com">
               <name>МТИС</name>
               <description>Программа телепередач и новости МТИС</description>
               <content src="index.html" />
@@ -56,6 +54,10 @@ jobs:
               <preference name="StatusBarBackgroundColor" value="#121212" />
               <platform name="android">
                   <preference name="AndroidXEnabled" value="true" />
+                  <config-file parent="/manifest" target="AndroidManifest.xml">
+                      <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+                      <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+                  </config-file>
               </platform>
           </widget>
           EOF
@@ -65,7 +67,6 @@ jobs:
           cordova platform add android@13.0.0
           sed -i 's/versioncompare:1.4.1/versioncompare:1.4.0/g' platforms/android/build.gradle platforms/android/CordovaLib/cordova.gradle || true
           
-          # Ищем icon.png и заменяем все иконки Android
           ICON_PATH=$(find . -maxdepth 2 -iname "icon.png" | head -n 1)
           if [ -n "$ICON_PATH" ]; then
             rm -rf platforms/android/app/src/main/res/mipmap-anydpi-v26 || true
@@ -74,6 +75,7 @@ jobs:
           fi
           
           cordova plugin add cordova-plugin-advanced-http
+          cordova plugin add cordova-plugin-local-notification
           cordova build android --debug
           
           APK_FILE=$(find platforms/android -name "*.apk" | head -n 1)
