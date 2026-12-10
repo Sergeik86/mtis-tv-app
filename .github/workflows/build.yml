@@ -38,10 +38,10 @@ jobs:
           yes | sdkmanager --licenses || true
           npm install -g cordova
           
-          # Создаём чистый проект Cordova с нужным ID и названием
-          cordova create build_dir by.mtis.tvguide "МТИС ТВ"
+          # Создаём проект Cordova с названием МТИС
+          cordova create build_dir by.mtis.tvguide "МТИС"
           
-          # Копируем ваш index.html и иконку (если загружена)
+          # Копируем index.html и иконку в проект
           cp index.html build_dir/www/index.html
           if [ -f icon.png ]; then
             cp icon.png build_dir/icon.png
